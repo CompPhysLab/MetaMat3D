@@ -41,7 +41,7 @@ def calculate(config: SimulationConfig) -> None:
         print(f"Saving extinction cross section")
         sigma_ext = np.zeros_like(config.omegas, dtype=np.float64)
         for i, omega in enumerate(config.omegas):
-            sigma_ext[i] = results.extinction(I[:, i], config.radius,
+            sigma_ext[i] = results.extinction(I[:, i], config.radius, config.Dx, config.Dy, config.Dz,
                                               normals, geometry.centers, config.H_0,
                                               config.H_direction, config.k_direction, omega)
         np.save(f"DATA/{config.name}/extinction_cross_section.npy", sigma_ext)

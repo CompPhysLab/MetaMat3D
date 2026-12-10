@@ -50,7 +50,8 @@ def build_rhs(centers: IntArray, spacings: FloatArray, normals: IntArray,
     projections = normals @ H_direction
     n_rings = centers.shape[0]
 
-    flux_amplitude = (mu_0* np.pi * radius**2 * H_0 * projections)
+    #flux_amplitude = (mu_0* np.pi * radius**2 * H_0 * projections)
+    flux_amplitude = (np.pi * radius**2 * H_0 * projections)
     if model != "quasistatic":
         k_direction = np.asarray(k_direction, dtype=np.float64)
         phase_coordinate = (centers*spacings/2) @ k_direction # <r_n,k_direction>

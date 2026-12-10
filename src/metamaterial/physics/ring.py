@@ -3,6 +3,8 @@
 from __future__ import annotations
 import numpy as np
 
+invmu_0 = 1/(4*np.pi)* 10**7
+
 def self_inductance(omega: float, R: float, L: float, C: float) -> complex:
     """Returns the effective self-inductance M(omega)
 
@@ -25,7 +27,8 @@ def self_inductance(omega: float, R: float, L: float, C: float) -> complex:
     if np.any(np.asarray(omega) == 0):
         raise ValueError("omega must be nonzero")
 
-    return R / (1j * omega) - L + 1 / (omega**2 * C)
+    #return R / (1j * omega) - L + 1 / (omega**2 * C)
+    return invmu_0 * R / (1j * omega) - invmu_0 * L + invmu_0 / (omega**2 * C)
 
 def impedance(omega: float, R: float, L: float, C: float) -> complex:
     """Returns the complex self-impedance Z(omega)

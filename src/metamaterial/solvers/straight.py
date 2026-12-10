@@ -34,7 +34,7 @@ def solve_system(config: SimulationConfig, geometry: Geometry) -> ComplexArray:
     if config.interaction_model=='quasistatic':
         M = mutual_inductance_matrix(geometry.centers, spacings, geometry.orientations,
                                      radius=config.radius, width=config.width,
-                                     model=config.interaction_model, omega=None)
+                                     model=config.interaction_model, omega=None, Rt=None)
         rhs = build_rhs(geometry.centers, spacings, normals,
                         config.radius, config.H_0, config.H_direction,
                         model=config.interaction_model, k_direction=None, omega=None)
@@ -44,7 +44,7 @@ def solve_system(config: SimulationConfig, geometry: Geometry) -> ComplexArray:
         if config.interaction_model != "quasistatic":
             M = mutual_inductance_matrix(geometry.centers, spacings, geometry.orientations,
                                          radius=config.radius, width=config.width,
-                                         model=config.interaction_model, omega=omega)
+                                         model=config.interaction_model, omega=omega, Rt=config.Rt)
             rhs = build_rhs(geometry.centers, spacings, normals,
                             config.radius, config.H_0, config.H_direction,
                             model=config.interaction_model, k_direction=config.k_direction, omega=omega)

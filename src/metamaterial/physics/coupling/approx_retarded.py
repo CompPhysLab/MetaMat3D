@@ -113,8 +113,8 @@ def L_cached_par(N: int, r: float, k: float, theta: float, ln_interps: dict[int,
     '''
     total = 0.0 + 0j
     for i in range(1, N + 1):
-        total += ln_interps[i](theta) / (r ** i)*np.exp(1j * k * r)
-    return total
+        total += ln_interps[i](theta) / (r ** i)
+    return total*np.exp(1j * k * r)
 
 def compute_Fnm_modes(r_1: float, r_2: float, k: float, N_max: int, N_theta=200, M_modes=5) -> tuple[np.ndarray, dict[int, dict[int, np.ndarray]]]:
     '''Computes the Fnm modes for orthogonal-oriented rings
@@ -262,8 +262,8 @@ def L_cached_ort(N: int, r: float, k: float, theta: float, phi: float, interpola
     total = 0.0 + 0.0j
     for n in range(1, N + 1):
         Ln = Ln_at_point(interpolators, m_modes, theta, phi, n)
-        total += Ln / r**n *np.exp(1j * k * r)
-    return total
+        total += Ln / r**n
+    return total *np.exp(1j * k * r)
 
 #cache for recurrent interpolators, keyed by (r1, r2, k, N)
 _recurrent_cache_par = {}
@@ -348,7 +348,7 @@ def L_parallel(omega: float, dx:float, dy:float, dz:float, r1:float, r2:float) -
     dist = np.sqrt(dx ** 2 + dy ** 2+dz**2)
     db = np.sqrt(dx**2 + dy**2)
     theta = np.arctan2(db, dz)
-    N = 2 #fixing 2nd order approximation
+    N = 3 #fixing 2nd order approximation
     ln_interps = _get_recurrent_interps_par(r1, r2, k, N)
     return L_cached_par(N, float(dist), k, theta, ln_interps)
 
@@ -380,7 +380,7 @@ def L_orthogonal(omega: float, dx:float, dy:float, dz:float, r1:float, r2:float)
     db = np.sqrt(dx**2 + dy**2)
     theta = np.arctan2(db, dz)
     phi = np.arctan2(dy, dx)
-    N = 2 #fixing 2nd order approximation
+    N = 3 #fixing 2nd order approximation
     F_interps = _get_recurrent_interps_ort(r1, r2, k, N, M=5)
     return L_cached_ort(N, float(dist), k, theta, phi, F_interps, 5)
 

@@ -70,7 +70,7 @@ def _transform_coordinates(dx: float,dy: float, dz: float,
 
 def _mutual_inductance(model: interaction_model, omega: float | None,
                        x: float, y: float, z: float,
-                       r1: float, r2: float, parallel: bool, width: float = 0.0) -> complex:
+                       r1: float, r2: float, parallel: bool, width: float = 0.0, Rt: float | None = None) -> complex:
     """Calculates the mutual inductance
 
     Parameters
@@ -87,6 +87,8 @@ def _mutual_inductance(model: interaction_model, omega: float | None,
         Whether the rings are parallel
     width : float, optional
         Width of the strip, by default 0
+    Rt : float | None
+        Approximation distance parameter (required for approx retarded model)
 
     Returns
     -------
@@ -95,7 +97,7 @@ def _mutual_inductance(model: interaction_model, omega: float | None,
     """
     module = _MODELS[model]
     function_name = "L_parallel" if parallel else "L_orthogonal"
-    if model == "approx_retarded" and x**2 + y**2 + z**2 < 3*15e-3:
+    if model == "approx_retarded" and x**2 + y**2 + z**2 < (15*1e-3*Rt)**2:
         module = full_retarded
     function = getattr(module, function_name)
     if model == "quasistatic":
@@ -118,15 +120,15 @@ def _mutual_inductance(model: interaction_model, omega: float | None,
 @lru_cache(maxsize=100_000)
 def _cached_mutual_inductance(model: interaction_model, omega: float | None,
                               x: float, y: float, z: float,
-                              r1: float, r2: float, parallel: bool, width: float
+                              r1: float, r2: float, parallel: bool, width: float, Rt: float | None
                               ) -> complex:
     """Cache the resulting mutual inductance for performance with local coordinates"""
-    return _mutual_inductance(model, omega, x, y, z, r1, r2, parallel, width)
+    return _mutual_inductance(model, omega, x, y, z, r1, r2, parallel, width, Rt)
 
 def mutual_inductance(*, displacement: IntArray, spacings: FloatArray,
                       r1: float, r2: float, width: float,
                       orientation1: Orientation, orientation2: Orientation,
-                      model: interaction_model = "quasistatic", omega: float | None = None) -> complex:
+                      model: interaction_model = "quasistatic", omega: float | None = None, Rt: float | None = None) -> complex:
     """Calculates mutual inductance M12
 
     Parameters
@@ -145,6 +147,8 @@ def mutual_inductance(*, displacement: IntArray, spacings: FloatArray,
         Interaction model to use for the calculation (default: 'quasistatic')
     omega : float | None, optional
         Angular frequency; required for non-quasistatic models
+    Rt : float | None
+        Approximation distance parameter (required for approx retarded model)
 
     Returns
     -------
@@ -153,10 +157,6 @@ def mutual_inductance(*, displacement: IntArray, spacings: FloatArray,
     """
     displacement = np.asarray(displacement, dtype=np.float64)
     spacings = np.asarray(spacings, dtype=np.float64)
-    if displacement.shape != (3,):
-        raise ValueError("displacement must have shape (3,)")
-    if spacings.shape != (3,):
-        raise ValueError("spacings must have shape (3,)")
 
     dx, dy, dz = displacement * spacings / 2
     if dx == 0.0 and dy == 0.0 and dz == 0.0:
@@ -164,12 +164,14 @@ def mutual_inductance(*, displacement: IntArray, spacings: FloatArray,
 
     parallel, x, y, z = _transform_coordinates(dx, dy, dz, orientation1, orientation2)
     mutual_inductance = _cached_mutual_inductance(model, None if omega is None else float(omega),
-                                                  x, y, z, r1, r2, parallel, width)
-    return complex(mu_0 * mutual_inductance)
+                                                  x, y, z, r1, r2, parallel, width, Rt)
+    #return complex(mu_0 * mutual_inductance)
+    return complex(mutual_inductance)
 
 def mutual_inductance_matrix(centers: IntArray, spacings: FloatArray, orientations: StrArray, *,
                              radius: float, width: float,
-                             model: interaction_model = "quasistatic", omega: float | None = None
+                             model: interaction_model = "quasistatic", omega: float | None = None,
+                             Rt: float | None = None
                              ) -> ComplexArray:
     """Builds the symmetric mutual-inductance matrix
 
@@ -189,6 +191,8 @@ def mutual_inductance_matrix(centers: IntArray, spacings: FloatArray, orientatio
         Interaction model
     omega : float | None
         Angular frequency; required by non-quasistatic models
+    Rt : float | None
+        Approximation distance parameter (required for approx retarded model)
 
     Returns:
         Complex matrix of shape (N, N), with a zero diagonal
@@ -202,7 +206,7 @@ def mutual_inductance_matrix(centers: IntArray, spacings: FloatArray, orientatio
             value = mutual_inductance(displacement=displacement, spacings = spacings,
                                       r1=radius, r2=radius, width=width,
                                       orientation1=str(orientations[i]), orientation2=str(orientations[j]),
-                                      model=model, omega=omega)
+                                      model=model, omega=omega, Rt=Rt)
             matrix[i, j] = value
             matrix[j, i] = value
     return matrix
@@ -248,7 +252,8 @@ def _build_fft_kernel(target: Orientation, source: Orientation,
                       target_shape: tuple[int, int, int], source_shape: tuple[int, int, int],
                       target_start: tuple[int, int, int], source_start: tuple[int, int, int], *,
                       spacings: FloatArray, radius: float, width: float,
-                      model: interaction_model, omega: float | None) -> _FFTKernel:
+                      model: interaction_model, omega: float | None, Rt: float | None = None,
+                      cutoff: float | None = None) -> _FFTKernel:
     """Builds FFT kernel for a pair of orientations
     
     Parameters
@@ -269,6 +274,10 @@ def _build_fft_kernel(target: Orientation, source: Orientation,
         Interaction model
     omega : float | None
         Angular frequency; required by non-quasistatic models
+    Rt : float | None
+        Approximation distance parameter (required for approx retarded model)
+    cutoff : float | None
+        Cutoff distance for the kernel; if None, no cutoff is applied
 
     Returns
     -------
@@ -298,10 +307,13 @@ def _build_fft_kernel(target: Orientation, source: Orientation,
 
     for index in np.ndindex(kernel_shape):
         delta = displacement[index]
+        if cutoff is not None and np.linalg.norm(delta) > cutoff:
+            kernel[index] = 0.0 + 0.0j
+            continue
         kernel[index] = mutual_inductance(displacement=delta, spacings=spacings,
                                           r1=radius, r2=radius, width=width,
                                           orientation1=target, orientation2=source,
-                                          model=model, omega=omega)
+                                          model=model, omega=omega, Rt=Rt)
     spectrum = fftn(kernel, s=fft_shape)
 
     return _FFTKernel(target=target, source=source,
@@ -311,8 +323,8 @@ def _build_fft_kernel(target: Orientation, source: Orientation,
 def build_fft_operator(centers: IntArray, orientations: StrArray, *,
                        counts: tuple[int, int, int], spacings: tuple[float, float, float],
                        type: str, radius: float, width: float,
-                       model: interaction_model = "quasistatic", omega: float | None = None
-                       ) -> LinearOperator:
+                       model: interaction_model = "quasistatic", omega: float | None = None,
+                       Rt: float | None = None, cutoff : float | None = None) -> LinearOperator:
     """Builds a linear operator for the mutual-inductance matrix using FFT-based convolution
 
     Parameters
@@ -335,6 +347,10 @@ def build_fft_operator(centers: IntArray, orientations: StrArray, *,
         Interaction model
     omega: float | None
         Angular frequency; required by non-quasistatic models
+    Rt : float | None
+        Approximation distance parameter (required for approx retarded model)
+    cutoff : float | None
+        Cutoff distance for the kernel; if None, no cutoff is applied
     """
     centers = np.asarray(centers)
     orientations = np.asarray(orientations).astype("U1")
@@ -366,7 +382,7 @@ def build_fft_operator(centers: IntArray, orientations: StrArray, *,
             target_shape, source_shape,
             target_origin, source_origin,
             spacings=spacings, radius=radius, width=width,
-            model=model, omega=omega)
+            model=model, omega=omega, Rt=Rt, cutoff=cutoff)
 
     def matvec(vector: np.ndarray) -> np.ndarray:
         '''Defines the matrix-vector product for the linear operator'''

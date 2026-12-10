@@ -39,6 +39,7 @@ class SimulationConfig:
 
     # Interaction model
     interaction_model: str
+    Rt: float
 
     # Excitation
     H_0: float
@@ -175,6 +176,12 @@ class SimulationConfig:
             raise ValueError(
                 f"interaction_model must be one of {allowed_models}"
             )
+
+        if self.interaction_model == "approx_retarded" and not self.Rt:
+            raise ValueError(
+                "Rt is required for approx retarded model"
+            )
+        
 
     @staticmethod
     def _normalize_vector(

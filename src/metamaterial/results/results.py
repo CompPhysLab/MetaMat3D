@@ -44,7 +44,7 @@ def polarizability(currents: ComplexArray, radius: float, normals: FloatArray, H
     m = mag_moment(currents, radius, normals)
     return m @ H_direction / H_0
 
-def extinction(currents: ComplexArray, radius: float, normals: FloatArray, centers: FloatArray, H_0: float, H_direction: FloatArray, k_direction: FloatArray, omega: float) -> float:
+def extinction(currents: ComplexArray, radius: float, Dx: float, Dy: float, Dz: float, normals: FloatArray, centers: FloatArray, H_0: float, H_direction: FloatArray, k_direction: FloatArray, omega: float) -> float:
     '''Calculates the extinction cross-section of the sample
     
     Parameters
@@ -67,8 +67,9 @@ def extinction(currents: ComplexArray, radius: float, normals: FloatArray, cente
         Angular frequency
     '''
     sum = 0
+    spacings = np.asarray([Dx, Dy, Dz], dtype=np.float64)
     for i in range(len(currents)):
         prod1 = normals[i] @ H_direction
-        prod2 = k_direction @ centers[i]
+        prod2 = (centers[i]*spacings/2) @ k_direction
         sum += currents[i] * (np.pi * radius**2) * prod1 * np.exp(-1j * omega / c * prod2)
     return omega / (c * H_0) * np.imag(sum)
