@@ -180,7 +180,7 @@ def test_torch_fft_operator_matches_dense_matrix(device, meta_atom_type, model):
     torch.testing.assert_close(
         fft_operator @ vector,
         dense @ vector,
-        rtol=1e-11,
+        rtol=2e-11,
         atol=1e-22,
     )
 

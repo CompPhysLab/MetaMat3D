@@ -40,14 +40,17 @@ def calculate(
 
     print(f"Calculating system {config.name} on {target_device}")
     geometry = build_geometry(config, device=target_device)
+    #make directory for results in DATA
     output_directory = os.path.join("DATA", config.name)
     os.makedirs(output_directory, exist_ok=True)
 
+    #save the simulation configuration
     with open(os.path.join(output_directory, "config.json"), "w", encoding="utf-8") as file:
         json.dump(config.to_dict(), file)
 
+    #save the simulation results
     solver = _SOLVERS[config.solver]
-    currents = solver.solve_system(config, geometry, device=target_device)
+    currents = solver.solve_system(config, geometry, device=target_device)  # (N, len(omegas))
     if config.save_currents:
         np.save(
             os.path.join(output_directory, "currents.npy"),

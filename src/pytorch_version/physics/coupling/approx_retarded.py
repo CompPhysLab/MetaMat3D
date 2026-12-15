@@ -2,10 +2,16 @@ from functools import lru_cache
 
 import torch
 
+from src.metamaterial.physics.coupling import (
+    approx_retarded as numpy_approx_retarded,
+    operator as numpy_coupling_operator,
+)
+
 Tensor = torch.Tensor
 C = 3e8
 
 
+#functions for numerical computation of recurrent inductance for parallel and orthogonal oriented rings
 class BarycentricInterpolator:
     """Evaluate a polynomial interpolant using the second barycentric formula."""
     def __init__(self, xi: Tensor, yi: Tensor, dim: int = -1):
@@ -263,6 +269,7 @@ def L_cached_ort(
 
     return total
 
+#cache for recurrent interpolators, keyed by (r1, r2, k, N)
 _recurrent_cache_par = {}
 _recurrent_cache_ort = {}
 
@@ -301,7 +308,7 @@ def L_parallel(
     dist = torch.sqrt(dx**2 + dy**2 + dz**2)
     db = torch.sqrt(dx**2 + dy**2)
     theta = torch.atan2(db, dz)
-    N = 2
+    N = 3 #fixing 2nd order approximation
     ln_interps = _get_recurrent_interps_par(r1, r2, k, N, device=dev)
     return L_cached_par(N, dist, k, theta, ln_interps, device=dev)
 
@@ -325,7 +332,7 @@ def L_orthogonal(
     db = torch.sqrt(dx**2 + dy**2)
     theta = torch.atan2(db, dz)
     phi = torch.atan2(dy, dx)
-    N = 2
+    N = 3 #fixing 2nd order approximation
     M = 5
     F_interps = _get_recurrent_interps_ort(r1, r2, k, N, M, device=dev)
     return L_cached_ort(N, dist, k, theta, phi, F_interps, M, device=dev)
@@ -336,3 +343,5 @@ def clear_static_cache():
     diff_theta.cache_clear()
     _recurrent_cache_par.clear()
     _recurrent_cache_ort.clear()
+    numpy_coupling_operator.clear_cache()
+    numpy_approx_retarded.clear_static_cache()

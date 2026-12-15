@@ -30,6 +30,7 @@ def self_inductance(
     frequencies = _frequency_tensor(omega, device)
     real = -L + 1.0 / (frequencies**2 * C)
     imag = -R / frequencies
+    #return R / (1j * omega) - L + 1 / (omega**2 * C)
     return torch.complex(real, imag)
 
 
