@@ -30,6 +30,7 @@ def build_rhs(
         H_direction, dtype=torch.float64, device=device
     )
     projections = normal_values @ field_direction
+    #flux_amplitude = (mu_0* np.pi * radius**2 * H_0 * projections)
     flux = MU_0 * torch.pi * radius**2 * H_0 * projections
 
     if model == "quasistatic":
@@ -40,6 +41,7 @@ def build_rhs(
             k_direction, dtype=torch.float64, device=device
         )
         phase_coordinate = (centers_float * scale) @ wave_direction
+        # <r_n,k_direction>
         frequency = torch.as_tensor(omega, dtype=torch.float64, device=device)
         phase_angle = frequency / C * phase_coordinate
         phase = torch.polar(torch.ones_like(phase_angle), phase_angle)

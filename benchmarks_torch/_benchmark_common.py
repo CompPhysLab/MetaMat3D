@@ -53,7 +53,7 @@ def _make_config(
     omegas: np.ndarray,
     solver: str,
 ):
-    return config_type(
+    kwargs = dict(
         name=f"benchmark_{model}_{size}_{solver}",
         R=0.2,
         L=1e-9,
@@ -79,6 +79,9 @@ def _make_config(
         save_polarizability=False,
         save_extinction_cross_section=False,
     )
+    if config_type is NumpyConfig:
+        kwargs["Rt"] = 1.0
+    return config_type(**kwargs)
 
 
 def _clear_numpy_cache() -> None:
@@ -98,6 +101,22 @@ def _solve(backend: str, solver: str, config: Any, geometry: Any,
            device: torch.device):
     if backend == "NumPy CPU":
         if solver == "fast":
+            if config.interaction_model == "approx_retarded":
+                original_build_fft_operator = numpy_fast.build_fft_operator
+
+                def build_fft_operator(*args, **kwargs):
+                    kwargs["Rt"] = config.Rt
+                    return original_build_fft_operator(*args, **kwargs)
+
+                numpy_fast.build_fft_operator = build_fft_operator
+                try:
+                    return numpy_fast.solve_system(
+                        config, geometry, use_preconditioner=True
+                    )
+                finally:
+                    numpy_fast.build_fft_operator = (
+                        original_build_fft_operator
+                    )
             return numpy_fast.solve_system(
                 config, geometry, use_preconditioner=True
             )
@@ -286,16 +305,12 @@ def run_benchmark(model: str) -> None:
                 for _ in range(args.repeats):
                     _clear_numpy_cache()
                     start = time.perf_counter()
-                    numpy_solution = (
-                        numpy_straight.solve_system(
-                            numpy_config, numpy_geometry
-                        )
-                        if solver == "straight"
-                        else numpy_fast.solve_system(
-                            numpy_config,
-                            numpy_geometry,
-                            use_preconditioner=True,
-                        )
+                    numpy_solution = _solve(
+                        "NumPy CPU",
+                        solver,
+                        numpy_config,
+                        numpy_geometry,
+                        torch.device("cpu"),
                     )
                     numpy_timings.append(time.perf_counter() - start)
                 assert numpy_solution is not None

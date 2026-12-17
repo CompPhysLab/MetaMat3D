@@ -4,7 +4,13 @@ from dataclasses import dataclass
 from itertools import product
 from typing import Literal
 
+import numpy as np
 import torch
+
+from src.metamaterial.physics.coupling import (
+    approx_retarded as numpy_approx_retarded,
+    operator as numpy_coupling_operator,
+)
 
 from . import approx_retarded
 
@@ -14,7 +20,7 @@ Orientation = Literal["x", "y", "z"]
 
 MU_0 = 4.0 * torch.pi * 1e-7
 C = 3e8
-GAMMA = 0.7
+GAMMA = 0.7 #gamma-factor
 _QUADRATURE_POINTS = 128
 _PAIR_BATCH_SIZE = 64
 
@@ -142,7 +148,7 @@ def _mutual_for_pairs(
         half_width = width * GAMMA / 2.0
         radii1 = (radius1 - half_width, radius1 + half_width)
         radii2 = (radius2 - half_width, radius2 + half_width)
-        radius_pairs = product(radii1, radii2)
+        radius_pairs = tuple(product(radii1, radii2))
         radius_weight = 0.25
     else:
         radius_pairs = ((radius1, radius2),)
@@ -163,7 +169,7 @@ def _mutual_for_pairs(
         value = torch.stack(results).mean(dim=0)
     else:
         distance_squared = torch.sum(local_displacement**2, dim=-1)
-        near = distance_squared < 3 * 15e-3
+        near = distance_squared < (15e-3) ** 2
         near_indices = torch.nonzero(near, as_tuple=False).flatten()
         far_indices = torch.nonzero(~near, as_tuple=False).flatten()
         value = torch.zeros(
@@ -198,7 +204,9 @@ def _mutual_for_pairs(
                     device=local_displacement.device,
                 )
 
-    value = value.to(torch.complex128) * MU_0
+    value = value.to(torch.complex128)
+    if model != "approx_retarded":
+        value = value * MU_0
     return torch.where(zero_displacement, torch.zeros_like(value), value)
 
 
@@ -263,6 +271,180 @@ def mutual_inductance_matrix(
     )
     axis_ids = {"x": 0, "y": 1, "z": 2}
     pairs = sorted(set(product(set(orientations), repeat=2)))
+    if model == "approx_retarded":
+        if omega is None:
+            raise ValueError("omega is required for the approx_retarded model")
+        pair_keys = []
+        pair_indices = []
+        for orientation1, orientation2 in pairs:
+            mask = (
+                (orientation_ids[rows] == axis_ids[orientation1])
+                & (orientation_ids[cols] == axis_ids[orientation2])
+            )
+            selected = torch.nonzero(mask, as_tuple=False).flatten()
+            if not selected.numel():
+                continue
+            parallel, local_displacements = _transform_displacement(
+                displacements[selected], orientation1, orientation2
+            )
+            pair_keys.append(
+                torch.cat(
+                    (
+                        torch.full(
+                            (local_displacements.shape[0], 1),
+                            parallel,
+                            dtype=torch.int8,
+                            device=device,
+                        ),
+                        local_displacements,
+                    ),
+                    dim=1,
+                )
+            )
+            pair_indices.append(selected)
+
+        keys = torch.cat(pair_keys, dim=0)
+        unique_keys, inverse = torch.unique(
+            keys, dim=0, return_inverse=True
+        )
+        unique_values = torch.empty(
+            unique_keys.shape[0],
+            dtype=torch.complex128,
+            device=device,
+        )
+        local_displacements = unique_keys[:, 1:]
+        distance_squared = torch.sum(local_displacements**2, dim=1)
+        near_mask = distance_squared < (15e-3) ** 2
+        parallel_mask = unique_keys[:, 0].bool()
+        for is_parallel, orientation2 in (
+            (True, "z"),
+            (False, "y"),
+        ):
+            indices = torch.nonzero(
+                (parallel_mask == is_parallel) & near_mask,
+                as_tuple=False,
+            ).flatten()
+            if not indices.numel():
+                continue
+            unique_values[indices] = torch.cat(
+                [
+                    _mutual_for_pairs(
+                        unique_keys[batch, 1:],
+                        "z",
+                        orientation2,
+                        radius1=radius,
+                        radius2=radius,
+                        width=width,
+                        model=model,
+                        omega=omega,
+                    )
+                    for batch in indices.split(_PAIR_BATCH_SIZE)
+                ]
+            )
+
+        far_indices = torch.nonzero(~near_mask, as_tuple=False).flatten()
+        if far_indices.numel():
+            far_values = np.zeros(
+                far_indices.numel(),
+                dtype=np.complex128,
+            )
+            if width:
+                half_width = width * GAMMA / 2.0
+                radius_pairs = tuple(
+                    product(
+                        (
+                            radius - half_width,
+                            radius + half_width,
+                        ),
+                        (
+                            radius - half_width,
+                            radius + half_width,
+                        ),
+                    )
+                )
+                radius_weight = 0.25
+            else:
+                radius_pairs = ((radius, radius),)
+                radius_weight = 1.0
+
+            far_displacements = local_displacements[
+                far_indices
+            ].detach().cpu().numpy()
+            far_parallel = parallel_mask[far_indices].detach().cpu().numpy()
+            frequency = float(omega)
+            k = frequency / C
+            distance = np.linalg.norm(far_displacements, axis=1)
+            db = np.linalg.norm(far_displacements[:, :2], axis=1)
+            theta = np.arctan2(db, far_displacements[:, 2])
+            phi = np.arctan2(
+                far_displacements[:, 1],
+                far_displacements[:, 0],
+            )
+
+            for current_radius1, current_radius2 in radius_pairs:
+                for is_parallel in (True, False):
+                    group = far_parallel == is_parallel
+                    if not np.any(group):
+                        continue
+                    group_distance = distance[group]
+                    group_theta = theta[group]
+                    group_phi = phi[group]
+                    group_values = np.zeros(
+                        group_distance.shape,
+                        dtype=np.complex128,
+                    )
+                    phase = np.exp(1j * k * group_distance)
+                    if is_parallel:
+                        interpolators = (
+                            numpy_approx_retarded._get_recurrent_interps_par(
+                                current_radius1,
+                                current_radius2,
+                                k,
+                                3,
+                            )
+                        )
+                        for n in range(1, 4):
+                            group_values += (
+                                interpolators[n](group_theta)
+                                / group_distance**n
+                            )
+                    else:
+                        interpolators = (
+                            numpy_approx_retarded._get_recurrent_interps_ort(
+                                current_radius1,
+                                current_radius2,
+                                k,
+                                3,
+                                5,
+                            )
+                        )
+                        for n in range(1, 4):
+                            group_values += (
+                                numpy_approx_retarded.Ln_at_point(
+                                    interpolators,
+                                    5,
+                                    group_theta,
+                                    group_phi,
+                                    n,
+                                )
+                                / group_distance**n
+                            )
+                    far_values[group] += (
+                        radius_weight * group_values * phase
+                    )
+            unique_values[far_indices] = torch.as_tensor(
+                far_values,
+                dtype=torch.complex128,
+                device=device,
+            )
+
+        selected = torch.cat(pair_indices)
+        values = unique_values[inverse]
+        pair_rows, pair_cols = rows[selected], cols[selected]
+        matrix[pair_rows, pair_cols] = values
+        matrix[pair_cols, pair_rows] = values
+        return matrix
+
     for orientation1, orientation2 in pairs:
         mask = (
             (orientation_ids[rows] == axis_ids[orientation1])
@@ -271,15 +453,10 @@ def mutual_inductance_matrix(
         selected = torch.nonzero(mask, as_tuple=False).flatten()
         if not selected.numel():
             continue
-        unique_displacements, inverse = torch.unique(
-            displacements[selected],
-            dim=0,
-            return_inverse=True,
-        )
-        unique_values = torch.cat(
+        values = torch.cat(
             [
                 _mutual_for_pairs(
-                    batch,
+                    displacements[batch],
                     orientation1,
                     orientation2,
                     radius1=radius,
@@ -288,10 +465,9 @@ def mutual_inductance_matrix(
                     model=model,
                     omega=omega,
                 )
-                for batch in unique_displacements.split(_PAIR_BATCH_SIZE)
+                for batch in selected.split(_PAIR_BATCH_SIZE)
             ]
         )
-        values = unique_values[inverse]
         pair_rows, pair_cols = rows[selected], cols[selected]
         matrix[pair_rows, pair_cols] = values
         matrix[pair_cols, pair_rows] = values
@@ -376,6 +552,9 @@ def _build_fft_kernel(
         target_shape[axis] + source_shape[axis] - 1 for axis in range(3)
     )
     fft_shape = tuple(_fft_size(length) for length in kernel_shape)
+    #kernel index S - 1 + t - s
+    #physical displacement from source to target is:
+    #source_start - target_start + 2(S - 1 - kernel_index)
     delta_axes = [
         2 * (source_shape[axis] - 1 - torch.arange(kernel_shape[axis], device=device))
         + source_spec.start[axis]
@@ -385,21 +564,98 @@ def _build_fft_kernel(
     delta_grid = torch.stack(torch.meshgrid(*delta_axes, indexing="ij"), dim=-1)
     scale = torch.tensor(spacings, dtype=torch.float64, device=device) / 2.0
     displacements = delta_grid.reshape(-1, 3).to(torch.float64) * scale
-
-    kernel_parts = [
-        _mutual_for_pairs(
-            batch,
-            target,
-            source,
-            radius1=radius,
-            radius2=radius,
-            width=width,
-            model=model,
-            omega=omega,
+    if model == "approx_retarded":
+        if omega is None:
+            raise ValueError("omega is required for the approx_retarded model")
+        parallel, local_displacements = _transform_displacement(
+            displacements, target, source
         )
-        for batch in displacements.split(_PAIR_BATCH_SIZE)
-    ]
-    kernel = torch.cat(kernel_parts).reshape(kernel_shape)
+        distance_squared = torch.sum(local_displacements**2, dim=1)
+        near_mask = distance_squared < (15e-3) ** 2
+        parallel_mask = torch.full(
+            (local_displacements.shape[0],),
+            parallel,
+            dtype=torch.bool,
+            device=device,
+        )
+        kernel_values = torch.empty(
+            local_displacements.shape[0],
+            dtype=torch.complex128,
+            device=device,
+        )
+        for is_parallel, orientation2 in (
+            (True, "z"),
+            (False, "y"),
+        ):
+            indices = torch.nonzero(
+                (parallel_mask == is_parallel) & near_mask,
+                as_tuple=False,
+            ).flatten()
+            if not indices.numel():
+                continue
+            kernel_values[indices] = torch.cat(
+                [
+                    _mutual_for_pairs(
+                        local_displacements[batch],
+                        "z",
+                        orientation2,
+                        radius1=radius,
+                        radius2=radius,
+                        width=width,
+                        model=model,
+                        omega=omega,
+                    )
+                    for batch in indices.split(_PAIR_BATCH_SIZE)
+                ]
+            )
+
+        far_indices = torch.nonzero(~near_mask, as_tuple=False).flatten()
+        if far_indices.numel():
+            numpy_displacements = local_displacements[
+                far_indices
+            ].detach().cpu().numpy()
+            numpy_parallel = parallel_mask[far_indices].detach().cpu().numpy()
+            far_values = np.asarray(
+                [
+                    0.0j
+                    if np.all(displacement == 0)
+                    else numpy_coupling_operator._cached_mutual_inductance(
+                        model,
+                        float(omega),
+                        *displacement,
+                        radius,
+                        radius,
+                        bool(is_parallel),
+                        width,
+                        1.0,
+                    )
+                    for displacement, is_parallel in zip(
+                        numpy_displacements, numpy_parallel
+                    )
+                ],
+                dtype=np.complex128,
+            )
+            kernel_values[far_indices] = torch.as_tensor(
+                far_values,
+                dtype=torch.complex128,
+                device=device,
+            )
+        kernel = kernel_values.reshape(kernel_shape)
+    else:
+        kernel_parts = [
+            _mutual_for_pairs(
+                batch,
+                target,
+                source,
+                radius1=radius,
+                radius2=radius,
+                width=width,
+                model=model,
+                omega=omega,
+            )
+            for batch in displacements.split(_PAIR_BATCH_SIZE)
+        ]
+        kernel = torch.cat(kernel_parts).reshape(kernel_shape)
     spectrum = torch.fft.fftn(kernel, s=fft_shape)
     return _FFTKernel(target_shape, source_shape, fft_shape, spectrum)
 

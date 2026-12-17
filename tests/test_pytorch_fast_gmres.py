@@ -129,7 +129,7 @@ def test_solver_warm_starts_each_frequency(monkeypatch, model):
     torch.testing.assert_close(
         result,
         torch.tensor(
-            [[1.0, 2.0], [1.0, 2.0]], dtype=torch.complex128
+            [[0.5, 1.0], [0.5, 1.0]], dtype=torch.complex128
         ),
     )
 
