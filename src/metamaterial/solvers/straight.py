@@ -9,6 +9,7 @@ from src.metamaterial.physics import mutual_inductance_matrix
 from src.metamaterial.physics import self_inductance
 from src.metamaterial.physics import build_rhs
 ComplexArray = npt.NDArray[np.complex128]
+invmu_0 = 1/(4*np.pi)* 10**7
 
 def solve_system(config: SimulationConfig, geometry: Geometry) -> ComplexArray:
     '''Solves the linear system for the given configuration and geometry
@@ -40,7 +41,7 @@ def solve_system(config: SimulationConfig, geometry: Geometry) -> ComplexArray:
                         model=config.interaction_model, k_direction=None, omega=None)
 
     for i, omega in enumerate(tqdm(omegas)):
-        M_0 = self_inductance(omega, config.R, config.L, config.C)*np.ones((len(geometry.orientations)))
+        M_0 = self_inductance(omega, config.R, config.L, config.C)*np.ones((len(geometry.orientations)))*invmu_0
         if config.interaction_model != "quasistatic":
             M = mutual_inductance_matrix(geometry.centers, spacings, geometry.orientations,
                                          radius=config.radius, width=config.width,
