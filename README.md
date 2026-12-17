@@ -170,9 +170,6 @@ MetaMat3D/
 ├── tests/                       # pytest: geometry, operators, old/new/torch compatibility
 ├── benchmarks_legacy_vs_new/    # Code/ versus src/metamaterial/
 ├── benchmarks_torch/            # NumPy versus PyTorch CPU/GPU
-├── test.ipynb                   # calculation example (NumPy)
-├── pytorch_example.ipynb        # calculation example on CPU/GPU
-├── mutual_inductance.ipynb      # accuracy/speed of the coupling integrators
 ├── requirements.txt             # only the packages actually used by the project
 └── LICENSE                      # MIT
 ```
