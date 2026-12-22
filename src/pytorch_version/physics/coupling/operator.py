@@ -97,7 +97,7 @@ def _pair_integral(
         c = 2.0 * r1 * (r2 * torch.sin(phi2) - dx)
         distance_squared = a + b * torch.cos(phi1) + c * torch.sin(phi1)
         projection = torch.cos(phi1) * torch.cos(phi2)
-        sign = 1.0 if quasistatic else -1.0
+        sign = 1.0
 
     distance = torch.sqrt(
         torch.clamp(distance_squared, min=torch.finfo(dtype).tiny)

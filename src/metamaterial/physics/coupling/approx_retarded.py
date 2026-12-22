@@ -151,7 +151,7 @@ def compute_Fnm_modes(r_1: float, r_2: float, k: float, N_max: int, N_theta=200,
         sin_phi = np.sin(phi)
         sin2_th = sinth**2
         under = np.sqrt(np.maximum(1.0 - sin2_th * sin_phi**2, 0.0))
-        L1_grid[:, j] = -np.pi * r_1 * r_2 * (sin_phi * cos_th / under) \
+        L1_grid[:, j] = - np.pi * r_1 * r_2 * (sin_phi * cos_th / under) \
                         * special.jv(1, k * r_1 * sinth) * special.jv(1, k * r_2 * under)
     L1_modes = np.fft.fft(L1_grid, axis=1) / N_phi
     F_data = {}
@@ -321,7 +321,7 @@ def _get_recurrent_interps_ort(r1: float, r2: float, k: float, N: int, M: int = 
         _recurrent_cache_ort[key] = make_F_interpolators(u_grid, F_data)
     return _recurrent_cache_ort[key]
 
-def L_parallel(omega: float, dx:float, dy:float, dz:float, r1:float, r2:float) -> complex:
+def L_parallel(omega: float, dx:float, dy:float, dz:float, r1:float, r2:float, N:int = 3) -> complex:
     '''Computes the recurrent inductance for a parallel-oriented ring configuration
 
     Parameters
@@ -348,11 +348,10 @@ def L_parallel(omega: float, dx:float, dy:float, dz:float, r1:float, r2:float) -
     dist = np.sqrt(dx ** 2 + dy ** 2+dz**2)
     db = np.sqrt(dx**2 + dy**2)
     theta = np.arctan2(db, dz)
-    N = 3 #fixing 2nd order approximation
     ln_interps = _get_recurrent_interps_par(r1, r2, k, N)
     return L_cached_par(N, float(dist), k, theta, ln_interps)
 
-def L_orthogonal(omega: float, dx:float, dy:float, dz:float, r1:float, r2:float) -> complex:
+def L_orthogonal(omega: float, dx:float, dy:float, dz:float, r1:float, r2:float, N:int = 3) -> complex:
     '''Computes the recurrent inductance for a orthogonal-oriented ring configuration
 
     Parameters
@@ -380,7 +379,6 @@ def L_orthogonal(omega: float, dx:float, dy:float, dz:float, r1:float, r2:float)
     db = np.sqrt(dx**2 + dy**2)
     theta = np.arctan2(db, dz)
     phi = np.arctan2(dy, dx)
-    N = 3 #fixing 2nd order approximation
     F_interps = _get_recurrent_interps_ort(r1, r2, k, N, M=5)
     return L_cached_ort(N, float(dist), k, theta, phi, F_interps, 5)
 

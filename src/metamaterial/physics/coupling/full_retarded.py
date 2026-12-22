@@ -77,5 +77,5 @@ def L_orthogonal(omega:float, dx:float, dy:float, dz:float, r1:float, r2:float, 
     R = np.sqrt(np.maximum(arg, 0.0))
     spr = np.cos(phi1)*np.cos(phi2)
     kernel = spr * np.exp(1j*k*R)/R
-    L = - kernel.sum() * np.pi * r1 * r2 / n**2
+    L = kernel.sum() * np.pi * r1 * r2 / n**2
     return L

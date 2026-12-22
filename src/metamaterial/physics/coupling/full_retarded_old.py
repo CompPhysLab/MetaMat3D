@@ -94,5 +94,5 @@ def L_orthogonal(omega:float, dx:float, dy:float, dz:float, r1:float, r2:float) 
         return integrate.quad(internal_im, 0, 2*np.pi, args=(phi2,))[0]
     re = integrate.quad(outer_re, 0, 2*np.pi)[0]
     im = integrate.quad(outer_im, 0, 2*np.pi)[0]
-    L = -(re+1j*im)*r1*r2/4/np.pi
+    L = (re+1j*im)*r1*r2/4/np.pi
     return L

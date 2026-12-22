@@ -74,6 +74,6 @@ def L_orthogonal(
     exp_term = torch.polar(torch.ones_like(phase_angle, dtype=torch.float64, device=dev), phase_angle)
     
     kernel = spr * exp_term / R
-    L = -kernel.sum() * torch.pi * r1 * r2 / (n**2)
+    L = kernel.sum() * torch.pi * r1 * r2 / (n**2)
     
     return L.to(torch.complex128)
