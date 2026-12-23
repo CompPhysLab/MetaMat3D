@@ -60,7 +60,7 @@ def solve_system(
                 radius=config.radius,
                 width=config.width,
                 model=config.interaction_model,
-                omega=float(omega.item()),
+                omega=float(omega.item()), Rt=config.Rt
             )
         diagonal = self_inductance(
             omega, config.R, config.L, config.C, device=target_device

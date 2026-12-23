@@ -308,7 +308,7 @@ def L_parallel(
     dist = torch.sqrt(dx**2 + dy**2 + dz**2)
     db = torch.sqrt(dx**2 + dy**2)
     theta = torch.atan2(db, dz)
-    N = 3 #fixing 2nd order approximation
+    N = 3
     ln_interps = _get_recurrent_interps_par(r1, r2, k, N, device=dev)
     return L_cached_par(N, dist, k, theta, ln_interps, device=dev)
 
@@ -332,7 +332,7 @@ def L_orthogonal(
     db = torch.sqrt(dx**2 + dy**2)
     theta = torch.atan2(db, dz)
     phi = torch.atan2(dy, dx)
-    N = 3 #fixing 2nd order approximation
+    N = 3
     M = 5
     F_interps = _get_recurrent_interps_ort(r1, r2, k, N, M, device=dev)
     return L_cached_ort(N, dist, k, theta, phi, F_interps, M, device=dev)

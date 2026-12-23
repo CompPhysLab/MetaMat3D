@@ -86,7 +86,6 @@ def _pair_integral(
         c = -2.0 * r1 * (dy + r2 * torch.sin(phi2))
         distance_squared = a + b * torch.cos(phi1) + c * torch.sin(phi1)
         projection = torch.cos(phi2 - phi1)
-        sign = 1.0
     else:
         a = (
             dz**2 + dx**2 + dy**2
@@ -97,7 +96,6 @@ def _pair_integral(
         c = 2.0 * r1 * (r2 * torch.sin(phi2) - dx)
         distance_squared = a + b * torch.cos(phi1) + c * torch.sin(phi1)
         projection = torch.cos(phi1) * torch.cos(phi2)
-        sign = 1.0
 
     distance = torch.sqrt(
         torch.clamp(distance_squared, min=torch.finfo(dtype).tiny)
@@ -105,8 +103,7 @@ def _pair_integral(
     phase = omega / C * distance
     kernel = projection * torch.polar(torch.ones_like(phase), phase) / distance
     return (
-        sign
-        * kernel.sum(dim=(-2, -1))
+        kernel.sum(dim=(-2, -1))
         * torch.pi
         * r1
         * r2
@@ -123,7 +120,7 @@ def _mutual_for_pairs(
     radius2: float,
     width: float,
     model: InteractionModel,
-    omega: float | None,
+    omega: float | None, Rt: float | None
 ) -> Tensor:
     zero_displacement = torch.all(displacement == 0, dim=-1)
     safe_displacement = torch.where(
@@ -169,7 +166,7 @@ def _mutual_for_pairs(
         value = torch.stack(results).mean(dim=0)
     else:
         distance_squared = torch.sum(local_displacement**2, dim=-1)
-        near = distance_squared < (15e-3) ** 2
+        near = distance_squared < (15e-3*Rt) ** 2
         near_indices = torch.nonzero(near, as_tuple=False).flatten()
         far_indices = torch.nonzero(~near, as_tuple=False).flatten()
         value = torch.zeros(
@@ -205,8 +202,7 @@ def _mutual_for_pairs(
                 )
 
     value = value.to(torch.complex128)
-    if model != "approx_retarded":
-        value = value * MU_0
+    value = value * MU_0
     return torch.where(zero_displacement, torch.zeros_like(value), value)
 
 
@@ -219,7 +215,7 @@ def mutual_inductance(
     orientation1: Orientation,
     orientation2: Orientation,
     model: InteractionModel = "quasistatic",
-    omega: float | None = None,
+    omega: float | None = None, Rt: float | None,
     device: torch.device | str | None = None,
 ) -> Tensor:
     """Calculate mutual inductance for one pair of rings."""
@@ -236,7 +232,7 @@ def mutual_inductance(
         radius2=r2,
         width=width,
         model=model,
-        omega=omega,
+        omega=omega, Rt=Rt
     )[0]
 
 
@@ -248,7 +244,7 @@ def mutual_inductance_matrix(
     radius: float,
     width: float,
     model: InteractionModel = "quasistatic",
-    omega: float | None = None,
+    omega: float | None = None, Rt: float | None = None
 ) -> Tensor:
     """Build the symmetric dense mutual-inductance matrix."""
     device = centers.device
@@ -314,7 +310,7 @@ def mutual_inductance_matrix(
         )
         local_displacements = unique_keys[:, 1:]
         distance_squared = torch.sum(local_displacements**2, dim=1)
-        near_mask = distance_squared < (15e-3) ** 2
+        near_mask = distance_squared < (Rt*15e-3) ** 2
         parallel_mask = unique_keys[:, 0].bool()
         for is_parallel, orientation2 in (
             (True, "z"),
@@ -336,7 +332,7 @@ def mutual_inductance_matrix(
                         radius2=radius,
                         width=width,
                         model=model,
-                        omega=omega,
+                        omega=omega, Rt=Rt
                     )
                     for batch in indices.split(_PAIR_BATCH_SIZE)
                 ]
@@ -463,7 +459,7 @@ def mutual_inductance_matrix(
                     radius2=radius,
                     width=width,
                     model=model,
-                    omega=omega,
+                    omega=omega, Rt=Rt
                 )
                 for batch in selected.split(_PAIR_BATCH_SIZE)
             ]
@@ -543,7 +539,7 @@ def _build_fft_kernel(
     radius: float,
     width: float,
     model: InteractionModel,
-    omega: float | None,
+    omega: float | None, Rt: float | None,
     device: torch.device,
 ) -> _FFTKernel:
     target_shape = target_spec.shape
@@ -571,7 +567,7 @@ def _build_fft_kernel(
             displacements, target, source
         )
         distance_squared = torch.sum(local_displacements**2, dim=1)
-        near_mask = distance_squared < (15e-3) ** 2
+        near_mask = distance_squared < (Rt*15e-3) ** 2
         parallel_mask = torch.full(
             (local_displacements.shape[0],),
             parallel,
@@ -603,7 +599,7 @@ def _build_fft_kernel(
                         radius2=radius,
                         width=width,
                         model=model,
-                        omega=omega,
+                        omega=omega, Rt=Rt
                     )
                     for batch in indices.split(_PAIR_BATCH_SIZE)
                 ]
@@ -651,7 +647,7 @@ def _build_fft_kernel(
                 radius2=radius,
                 width=width,
                 model=model,
-                omega=omega,
+                omega=omega, Rt=Rt
             )
             for batch in displacements.split(_PAIR_BATCH_SIZE)
         ]
@@ -670,7 +666,7 @@ def build_fft_operator(
     radius: float,
     width: float,
     model: InteractionModel = "quasistatic",
-    omega: float | None = None,
+    omega: float | None = None, Rt: float | None=None
 ) -> TorchLinearOperator:
     """Build FFT convolution for mutual induction on the centers' device."""
     device = centers.device
@@ -704,7 +700,7 @@ def build_fft_operator(
             radius=radius,
             width=width,
             model=model,
-            omega=omega,
+            omega=omega, Rt=Rt,
             device=device,
         )
 
