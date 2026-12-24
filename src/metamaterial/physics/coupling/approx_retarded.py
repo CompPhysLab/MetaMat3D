@@ -294,7 +294,7 @@ def _get_recurrent_interps_par(r1: float, r2: float, k: float, N: int) -> dict[i
         _recurrent_cache_par[key] = ln_interpolators_par(u_grid, ln_data)
     return _recurrent_cache_par[key]
 
-def _get_recurrent_interps_ort(r1: float, r2: float, k: float, N: int, M: int = 5) -> dict[int, callable]:
+def _get_recurrent_interps_ort(r1: float, r2: float, k: float, N: int, M: int = 7) -> dict[int, callable]:
     '''Saves cached interpolators for the Fnm modes of orthogonal-oriented rings
 
     Parameters
@@ -308,7 +308,7 @@ def _get_recurrent_interps_ort(r1: float, r2: float, k: float, N: int, M: int = 
     N : int
         Number of modes
     M : int, optional
-        Number of phi modes, by default 5
+        Number of phi modes, by default 7
 
     Returns
     -------
@@ -379,8 +379,8 @@ def L_orthogonal(omega: float, dx:float, dy:float, dz:float, r1:float, r2:float,
     db = np.sqrt(dx**2 + dy**2)
     theta = np.arctan2(db, dz)
     phi = np.arctan2(dy, dx)
-    F_interps = _get_recurrent_interps_ort(r1, r2, k, N, M=5)
-    return L_cached_ort(N, float(dist), k, theta, phi, F_interps, 5)
+    F_interps = _get_recurrent_interps_ort(r1, r2, k, N, M=7)
+    return L_cached_ort(N, float(dist), k, theta, phi, F_interps, 7)
 
 
 def clear_static_cache():
