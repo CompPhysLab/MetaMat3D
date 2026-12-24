@@ -1,0 +1,421 @@
+from functools import lru_cache
+from typing import Literal
+import numpy as np
+from numpy.typing import NDArray
+from dataclasses import dataclass
+from itertools import product
+from scipy.fft import fftn, ifftn, next_fast_len
+from scipy.sparse.linalg import LinearOperator
+from . import approx_retarded, full_retarded, quasistatic
+
+mu_0 = 4 * np.pi * 1e-7
+gamma = 0.7 #gamma-factor
+interaction_model = Literal["quasistatic", "full_retarded", "approx_retarded"]
+Orientation = Literal["x", "y", "z"]
+FloatArray = NDArray[np.float64]
+ComplexArray = NDArray[np.complex128]
+StrArray = NDArray[np.str_]
+IntArray = NDArray[np.int16]
+
+_MODELS = {
+    "quasistatic": quasistatic,
+    "full_retarded": full_retarded,
+    "approx_retarded": approx_retarded,
+}
+
+def _transform_coordinates(dx: float,dy: float, dz: float,
+                           orientation1: Orientation, orientation2: Orientation
+                           ) -> tuple[bool, float, float, float]:
+    """Transforms displacement into coordinates expected by the model
+
+    Parameters
+    ----------
+    dx, dy, dz : float
+        Displacement coordinates in the global frame
+    orientation1, orientation2 : Orientation
+        Orientations of the two rings, each one of 'x', 'y', 'z'
+    
+    Returns
+    -------
+        parallel : bool
+            Whether the rings have the same orientation
+        x, y, z : float
+            Transformed displacement coordinates
+
+    Notes
+    -----
+        1. Parallel rings' coordinates convert to the coordinates of pair of rings with orientations 'z'
+        2. Orthogonal rings' coordinates convert to the coordinates of pair of rings with orientations 'z' and 'y'
+    """
+    if orientation1 == orientation2:
+        if orientation1 == "z":
+            return True, dx, dy, dz
+        if orientation1 == "y":
+            return True, dx, -dz, dy
+        return True, -dz, dy, dx
+
+    if orientation1 == "z":
+        if orientation2 == "y":
+            return False, dx, dy, dz
+        return False, dy, dx, dz
+
+    if orientation1 == "y":
+        if orientation2 == "z":
+            return False, dx, dz, dy
+        return False, -dz, dx, dy
+
+    if orientation2 == "z":
+        return False, dy, dz, dx
+    return False, dz, dy, dx
+
+def _mutual_inductance(model: interaction_model, omega: float | None,
+                       x: float, y: float, z: float,
+                       r1: float, r2: float, parallel: bool, width: float = 0.0, Rt: float | None = None) -> complex:
+    """Calculates the mutual inductance
+
+    Parameters
+    ----------
+    model : interaction_model
+        Interaction model to use for the calculation
+    omega : float | None
+        Angular frequency (required for non-quasistatic models)
+    x, y, z : float
+        Local coordinates
+    r1, r2 : float
+        Radii of the two rings
+    parallel : bool
+        Whether the rings are parallel
+    width : float, optional
+        Width of the strip, by default 0
+    Rt : float | None
+        Approximation distance parameter (required for approx retarded model)
+
+    Returns
+    -------
+    complex
+        Mutual inductance between the two rings
+    """
+    module = _MODELS[model]
+    function_name = "L_parallel" if parallel else "L_orthogonal"
+    if model == "approx_retarded" and x**2 + y**2 + z**2 < (15*1e-3*Rt)**2:
+        module = full_retarded
+    function = getattr(module, function_name)
+    if model == "quasistatic":
+        args = (x, y, z)
+    else:
+        args = (omega, x, y, z)
+    if width:
+        w = width * gamma
+        r1_values = (r1 - w / 2, r1 + w / 2)
+        r2_values = (r2 - w / 2, r2 + w / 2)
+        values = [
+            function(*args, radius1, radius2)
+            for radius1 in r1_values
+            for radius2 in r2_values
+        ]
+
+        return complex(sum(values) / 4)
+    return complex(function(*args, r1, r2))
+
+@lru_cache(maxsize=100_000)
+def _cached_mutual_inductance(model: interaction_model, omega: float | None,
+                              x: float, y: float, z: float,
+                              r1: float, r2: float, parallel: bool, width: float, Rt: float | None
+                              ) -> complex:
+    """Cache the resulting mutual inductance for performance with local coordinates"""
+    return _mutual_inductance(model, omega, x, y, z, r1, r2, parallel, width, Rt)
+
+def mutual_inductance(*, displacement: IntArray, spacings: FloatArray,
+                      r1: float, r2: float, width: float,
+                      orientation1: Orientation, orientation2: Orientation,
+                      model: interaction_model = "quasistatic", omega: float | None = None, Rt: float | None = None) -> complex:
+    """Calculates mutual inductance M12
+
+    Parameters
+    ----------
+    displacement : IntArray
+        Vector from the center of ring 1 to the center of ring 2
+    spacings : FloatArray
+        Lattice diameters, shape (3), containing Dx, Dy, Dz
+    r1, r2 : float
+        Radii of the two rings
+    width : float
+        Width of the strip
+    orientation1, orientation2 : Orientation
+        Orientations of the two rings, each one of 'x', 'y', 'z'
+    model : interaction_model, optional
+        Interaction model to use for the calculation (default: 'quasistatic')
+    omega : float | None, optional
+        Angular frequency; required for non-quasistatic models
+    Rt : float | None
+        Approximation distance parameter (required for approx retarded model)
+
+    Returns
+    -------
+    complex
+        Mutual inductance between the two rings
+    """
+    displacement = np.asarray(displacement, dtype=np.float64)
+    spacings = np.asarray(spacings, dtype=np.float64)
+
+    dx, dy, dz = displacement * spacings / 2
+    if dx == 0.0 and dy == 0.0 and dz == 0.0:
+        return 0.0 + 0.0j
+
+    parallel, x, y, z = _transform_coordinates(dx, dy, dz, orientation1, orientation2)
+    mutual_inductance = _cached_mutual_inductance(model, None if omega is None else float(omega),
+                                                  x, y, z, r1, r2, parallel, width, Rt)
+    #return complex(mu_0 * mutual_inductance)
+    return complex(mutual_inductance)
+
+def mutual_inductance_matrix(centers: IntArray, spacings: FloatArray, orientations: StrArray, *,
+                             radius: float, width: float,
+                             model: interaction_model = "quasistatic", omega: float | None = None,
+                             Rt: float | None = None
+                             ) -> ComplexArray:
+    """Builds the symmetric mutual-inductance matrix
+
+    Parameters
+    ----------
+    centers : IntArray
+        Ring centers, shape (N, 3)
+    spacings : FloatArray
+        Lattice diameters, shape (3), containing Dx, Dy, Dz
+    orientations : StrArray
+        Ring orientations, shape (N,), containing 'x', 'y', 'z'
+    radius : float
+        Common mean ring radius
+    width : float
+        Common width of the strip
+    model : interaction_model
+        Interaction model
+    omega : float | None
+        Angular frequency; required by non-quasistatic models
+    Rt : float | None
+        Approximation distance parameter (required for approx retarded model)
+
+    Returns:
+        Complex matrix of shape (N, N), with a zero diagonal
+    """
+    n_rings = len(centers)
+    matrix = np.zeros((n_rings, n_rings), dtype=np.complex128)
+
+    for i in range(n_rings):
+        for j in range(i + 1, n_rings):
+            displacement = centers[j] - centers[i]
+            value = mutual_inductance(displacement=displacement, spacings = spacings,
+                                      r1=radius, r2=radius, width=width,
+                                      orientation1=str(orientations[i]), orientation2=str(orientations[j]),
+                                      model=model, omega=omega, Rt=Rt)
+            matrix[i, j] = value
+            matrix[j, i] = value
+    return matrix
+
+def clear_cache() -> None:
+    """Clear the operator's mutual-inductance cache"""
+    _cached_mutual_inductance.cache_clear()
+
+@dataclass(frozen=True, slots=True)
+class _FFTKernel:
+    target: Orientation
+    source: Orientation
+    target_shape: tuple[int, int, int]
+    source_shape: tuple[int, int, int]
+    fft_shape: tuple[int, int, int]
+    spectrum: np.ndarray
+
+def _grid_shape_and_start(orientation: Orientation,
+                          counts: tuple[int, int, int], type: str
+                          ) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
+    """Return FFT-grid shape and integer-coordinate start"""
+
+    normal_axis = "xyz".index(orientation)
+    shape = []
+    start = []
+
+    for axis, count in enumerate(counts):
+        if axis != normal_axis or type == "center":
+            shape.append(count)
+            start.append(1)
+
+        elif type == "border":
+            shape.append(count + 1)
+            start.append(0)
+
+        else:
+            shape.append(max(count - 1, 0))
+            start.append(2)
+
+    return tuple(shape), tuple(start)
+
+def _build_fft_kernel(target: Orientation, source: Orientation,
+                      target_shape: tuple[int, int, int], source_shape: tuple[int, int, int],
+                      target_start: tuple[int, int, int], source_start: tuple[int, int, int], *,
+                      spacings: FloatArray, radius: float, width: float,
+                      model: interaction_model, omega: float | None, Rt: float | None = None,
+                      cutoff: float | None = None) -> _FFTKernel:
+    """Builds FFT kernel for a pair of orientations
+    
+    Parameters
+    ----------
+    target, source : Orientation
+        'x', 'y' or 'z'
+    target_shape, source_shape : tuple[int, int, int]
+        FFT-grid shape
+    target_start, source_start : tuple[int, int, int]
+        start coordinate
+    spacings : tuple[float, float, float]
+        Lattice diameters, shape (3), containing Dx, Dy, Dz
+    radius : float
+        Radius of the ring
+    width : float
+        Width of the strip
+    model : interaction_model
+        Interaction model
+    omega : float | None
+        Angular frequency; required by non-quasistatic models
+    Rt : float | None
+        Approximation distance parameter (required for approx retarded model)
+    cutoff : float | None
+        Cutoff distance for the kernel; if None, no cutoff is applied
+
+    Returns
+    -------
+    _FFTKernel
+        FFT kernel for the pair of orientations
+    """
+    kernel_shape = tuple(
+        nt + ns - 1
+        for nt, ns in zip(target_shape, source_shape)
+    )
+
+    fft_shape = tuple(next_fast_len(n) for n in kernel_shape)
+
+    #kernel index S - 1 + t - s
+    #physical displacement from source to target is:
+    #source_start - target_start + 2(S - 1 - kernel_index)
+    delta_axes = [
+        2 * (source_shape[axis] - 1 - np.arange(kernel_shape[axis]))
+        + source_start[axis]
+        - target_start[axis]
+        for axis in range(3)
+    ]
+
+    displacement_axes = np.meshgrid(*delta_axes, indexing="ij")
+    displacement = np.stack(displacement_axes, axis=-1)
+    kernel = np.empty(kernel_shape, dtype=np.complex128)
+
+    for index in np.ndindex(kernel_shape):
+        delta = displacement[index]
+        if cutoff is not None and np.linalg.norm(delta) > cutoff:
+            kernel[index] = 0.0 + 0.0j
+            continue
+        kernel[index] = mutual_inductance(displacement=delta, spacings=spacings,
+                                          r1=radius, r2=radius, width=width,
+                                          orientation1=target, orientation2=source,
+                                          model=model, omega=omega, Rt=Rt)
+    spectrum = fftn(kernel, s=fft_shape)
+
+    return _FFTKernel(target=target, source=source,
+                      target_shape=target_shape, source_shape=source_shape,
+                      fft_shape=fft_shape, spectrum=spectrum)
+
+def build_fft_operator(centers: IntArray, orientations: StrArray, *,
+                       counts: tuple[int, int, int], spacings: tuple[float, float, float],
+                       type: str, radius: float, width: float,
+                       model: interaction_model = "quasistatic", omega: float | None = None,
+                       Rt: float | None = None, cutoff : float | None = None) -> LinearOperator:
+    """Builds a linear operator for the mutual-inductance matrix using FFT-based convolution
+
+    Parameters
+    ----------
+    centers : IntArray
+        Centers of the active rings, shape (N, 3)
+    orientations : StrArray
+        Orientations of the active rings, shape (N,)
+    counts : tuple[int, int, int]
+        Number of cells along each axis (Nx, Ny, Nz)
+    spacings : tuple[float, float, float]
+        Lattice diameters, shape (3), containing Dx, Dy, Dz
+    type : str
+        Type of the grid ('center', 'border', or 'open')
+    radius: float
+        Mean radius of the ring
+    width: float
+        Width of the strip
+    model: interaction_model
+        Interaction model
+    omega: float | None
+        Angular frequency; required by non-quasistatic models
+    Rt : float | None
+        Approximation distance parameter (required for approx retarded model)
+    cutoff : float | None
+        Cutoff distance for the kernel; if None, no cutoff is applied
+    """
+    centers = np.asarray(centers)
+    orientations = np.asarray(orientations).astype("U1")
+    spacings = tuple(float(v) for v in spacings)
+
+    if model == "quasistatic" and omega is not None:
+        omega = None
+
+    unique_orientations = tuple(axis for axis in "xyz" if np.any(orientations == axis))
+
+    grid_metadata = {axis: _grid_shape_and_start(axis, counts, type) for axis in unique_orientations}
+
+    active_indices = {}
+    for axis in unique_orientations:
+        shape, start = grid_metadata[axis]
+        active = np.flatnonzero(orientations == axis)
+        axis_centers = centers[active].astype(np.int16, copy=False)
+        relative = axis_centers - np.asarray(start, dtype=np.int16)
+        indices_array = relative // 2
+        indices = tuple(indices_array[:, dim] for dim in range(3))
+        active_indices[axis] = (active, indices)
+
+    kernels = {}
+    for target, source in product(unique_orientations, repeat=2):
+        target_shape, target_origin = grid_metadata[target]
+        source_shape, source_origin = grid_metadata[source]
+        kernels[target, source] = _build_fft_kernel(
+            target, source,
+            target_shape, source_shape,
+            target_origin, source_origin,
+            spacings=spacings, radius=radius, width=width,
+            model=model, omega=omega, Rt=Rt, cutoff=cutoff)
+
+    def matvec(vector: np.ndarray) -> np.ndarray:
+        '''Defines the matrix-vector product for the linear operator'''
+        vector = np.asarray(vector, dtype=np.complex128).reshape(-1)
+        result = np.zeros(len(vector), dtype=np.complex128)
+        source_grids = {}
+
+        for axis in unique_orientations:
+            shape, _ = grid_metadata[axis]
+            active, indices = active_indices[axis]
+            grid = np.zeros(shape, dtype=np.complex128)
+            grid[indices] = vector[active]
+            source_grids[axis] = grid
+
+        for target in unique_orientations:
+            target_shape, _ = grid_metadata[target]
+            accumulated = np.zeros(target_shape, dtype=np.complex128)
+
+            for source in unique_orientations:
+                kernel = kernels[target, source]
+                source_grid = source_grids[source]
+                convolution = ifftn(
+                    fftn(source_grid, s=kernel.fft_shape) * kernel.spectrum)
+                start = tuple(n - 1 for n in kernel.source_shape)
+                stop = tuple(start[d] + kernel.target_shape[d] for d in range(3))
+                crop = tuple(slice(start[d], stop[d]) for d in range(3))
+                accumulated += convolution[crop]
+
+            active, indices = active_indices[target]
+            result[active] = accumulated[indices]
+
+        return result
+    
+    n = len(centers)
+
+    return LinearOperator(shape=(n, n), matvec=matvec, dtype=np.complex128)
