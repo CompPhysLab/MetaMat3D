@@ -111,7 +111,7 @@ config = SimulationConfig(
     name="demo_torch", R=0.002, L=13.459e-9, C=470e-10,
     radius=4.935e-3, width=0.0, Dx=Dy=Dz=15e-3,
     orientations="zyx", type="border", Nx=8, Ny=8, Nz=8, packing="rectangle",
-    interaction_model="full_retarded",
+    interaction_model="full_retarded", Rt=1.0,
     H_0=1.0, H_direction=(0, 0, 1), k_direction=(1, 0, 0),
     omegas=np.linspace(3.5e7, 4.4e7, 20), solver="fast",
 )
@@ -194,7 +194,7 @@ Selected via `interaction_model`:
 |---|---|---|---|
 | `quasistatic` | `Mie_False` | elliptic integrals `K`/`E`, adaptive `quad` | none — the matrix is built once |
 | `full_retarded` | `Mie_True` | double integral over both rings with `exp(ikR)/R`: new — vectorized 128×128 trapezoid rule, legacy — adaptive `quad` | yes — rebuilt at every frequency |
-| `approx_retarded` | — | recurrent multipole expansion (Chebyshev modes + barycentric interpolation); exact `full_retarded` in the near zone (`< Rt` cells in NumPy, one cell in PyTorch) | yes |
+| `approx_retarded` | — | recurrent multipole expansion (Chebyshev modes + barycentric interpolation); exact `full_retarded` in the near zone | yes |
 
 Mutual inductance is memoized by displacement/orientation (`lru_cache` in the new code, a
 dictionary in the legacy code), so only unique ring pairs are actually integrated.
