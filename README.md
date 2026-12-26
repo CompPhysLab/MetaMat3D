@@ -41,6 +41,14 @@ The `refactor` branch ships **three implementations of the same physical model**
   (GMRES + matrix–vector product via the three-level Toeplitz structure and FFT).
 - **Geometry**: `Nx × Ny × Nz` box of cells; ring orientations `z` / `y` / `x` (any combination,
   e.g. `'zyx'`); cell type `border` / `open` / `center`; packings `rectangle`, `ellipse`, `cylinder_z`.
+
+  Cell types:
+  ![cell types](images/types.png)
+  `border` / `open` / `center`
+
+  Packings:
+  ![packings](images/packings.png)
+  `rectangle`, `ellipse`, `cylinder_z`
 - **Excitation**: plane wave with amplitude `H_0`, field direction `H_direction` and wave vector
   `k_direction` (`H ⊥ k` is enforced); the phase `exp(i k·r)` is included in non-quasistatic models.
 - **Observables**: currents in every ring at every frequency, magnetic moment, polarizability,
@@ -109,7 +117,11 @@ config = SimulationConfig(
 )
 
 calculate(config, device="cuda")    # or device="cpu"; results in DATA/demo_torch/
+```
 
+Low-level access (no disk output):
+
+```python
 geometry = build_geometry(config, device="cuda")
 I = fast.solve_system(config, geometry, device="cuda", use_preconditioner=True)
 ```
@@ -264,18 +276,13 @@ python benchmarks_torch/benchmark_start.py          # all three models
 Options: `--sizes`, `--frequencies`, `--repeats`, `--solvers {fast,straight,both}`, `--csv`.
 Backends: NumPy CPU, PyTorch CPU and PyTorch CUDA (when available). The CSV reports per-case
 time, speedup relative to NumPy and relative error; geometry equality between backends is
-asserted. Analysis notebook: `benchmarks_torch/benchmark_results.ipynb`. For `approx_retarded`
-the harness injects `Rt` into the NumPy FFT operator, working around the `fast.py` bug listed
-below.
+asserted.
 
 ## Physics and references
 
-- M. Lapine, R. C. McPhedran, C. G. Poulton, *Slow convergence to effective medium in finite
-  discrete metamaterials*, **Phys. Rev. B 93, 235156 (2016)** — effective-medium limit and the
-  `effective_mu` / `chi` formulas implemented in `Code/Straight_Method.py`.
-- M. Lapine, L. Jelinek, R. Marqués, M. J. Freire, *Exact modelling method for discrete finite
-  metamaterial lens* — MRI lens experiment used for validation.
-
+- M. Lapine, R. C. McPhedran, C. G. Poulton, *Slow convergence to effective medium in finite discrete metamaterials*, **Phys. Rev. B 93, 235156 (2016)** — effective-medium limit and the `effective_mu` / `chi` formulas implemented in `Code/Straight_Method.py`.
+- M. Lapine, L. Jelinek, R. Marqués, M. J. Freire, *Exact modelling method for discrete finite metamaterial lens* — MRI lens experiment used for validation.
+- A. O. Makarenko, M. A. Yurkin, A. A. Shcherbakov, M. Lapine, *Electromagnetics of deeply subwavelength metamaterial particles*, **Phys. Rev. B 113, 195153 (2026)**
 ## License
 
 MIT — see [LICENSE](LICENSE).
