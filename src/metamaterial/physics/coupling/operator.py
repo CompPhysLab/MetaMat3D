@@ -117,13 +117,58 @@ def _mutual_inductance(model: interaction_model, omega: float | None,
         return complex(sum(values) / 4)
     return complex(function(*args, r1, r2))
 
+def _octant_sign(parallel: bool, x: float, y: float, z: float) -> int:
+    """Sign relating M(x,y,z) to M(|x|,|y|,|z|) in the canonical frame
+
+    Parameters
+    ----------
+    parallel : bool
+        Whether the canonical pair is ('z','z') (True) or ('z','y') (False)
+    x, y, z : float
+        Canonical displacement coordinates
+
+    Returns
+    -------
+    int
+        +1 or -1. Parallel kernels are even in every axis; the orthogonal
+        kernel is even in x and odd in y and z
+    """
+    if parallel:
+        return 1
+    sign = 1
+    if y < 0.0:
+        sign = -sign
+    if z < 0.0:
+        sign = -sign
+    return sign
+
+# @lru_cache(maxsize=100_000)
+# def _cached_mutual_inductance(model: interaction_model, omega: float | None,
+#                               x: float, y: float, z: float,
+#                               r1: float, r2: float, parallel: bool, width: float, Rt: float | None
+#                               ) -> complex:
+#     """Cache the resulting mutual inductance for performance with local coordinates"""
+#     return _mutual_inductance(model, omega, x, y, z, r1, r2, parallel, width, Rt)
+
 @lru_cache(maxsize=100_000)
+def _cached_mutual_inductance_octant(model: interaction_model, omega: float | None,
+                                     ax: float, ay: float, az: float,
+                                     r1: float, r2: float, parallel: bool,
+                                     width: float, Rt: float | None) -> complex:
+    """Cached mutual inductance evaluated on the positive octant (ax,ay,az >= 0)"""
+    return _mutual_inductance(model, omega, ax, ay, az, r1, r2, parallel, width, Rt)
+
 def _cached_mutual_inductance(model: interaction_model, omega: float | None,
                               x: float, y: float, z: float,
-                              r1: float, r2: float, parallel: bool, width: float, Rt: float | None
-                              ) -> complex:
-    """Cache the resulting mutual inductance for performance with local coordinates"""
-    return _mutual_inductance(model, omega, x, y, z, r1, r2, parallel, width, Rt)
+                              r1: float, r2: float, parallel: bool,
+                              width: float, Rt: float | None) -> complex:
+    """Cached mutual inductance with reflection symmetry folded into the key"""
+
+    sign = _octant_sign(parallel, x, y, z)
+    base = _cached_mutual_inductance_octant(
+        model, omega, abs(x), abs(y), abs(z), r1, r2, parallel, width, Rt
+    )
+    return base if sign == 1 else -base
 
 def mutual_inductance(*, displacement: IntArray, spacings: FloatArray,
                       r1: float, r2: float, width: float,

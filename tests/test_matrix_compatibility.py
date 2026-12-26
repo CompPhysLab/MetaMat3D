@@ -49,6 +49,7 @@ def test_final_system_matrices_match_legacy_code():
         Nz=1,
         packing="rectangle",
         interaction_model="quasistatic",
+        Rt=None,
         H_0=1.0,
         H_direction=(0.0, 0.0, 1.0),
         omegas=np.array([omega]),
@@ -102,7 +103,7 @@ def test_final_system_matrices_match_legacy_code():
     )
     legacy_mutual = legacy_matrix(omega, legacy_rings, Data={})
     np.testing.assert_allclose(
-        modern_mutual,
+        modern_mutual*4*np.pi*1e-7,
         legacy_mutual,
         rtol=1e-8,
         atol=1e-14,
@@ -113,12 +114,12 @@ def test_final_system_matrices_match_legacy_code():
         np.full(len(geometry.centers), self_inductance(
             omega, resistance, inductance, capacitance
         ))
-    ) - modern_mutual
+    )/(4*np.pi*1e-7) - modern_mutual
     legacy_system = np.diag(
         np.full(len(legacy_rings), legacy_rings[0].M(omega))
     ) - legacy_mutual
     np.testing.assert_allclose(
-        modern_system,
+        modern_system*4*np.pi*1e-7,
         legacy_system,
         rtol=1e-8,
         atol=1e-14,
