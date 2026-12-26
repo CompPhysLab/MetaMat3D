@@ -31,7 +31,8 @@ def build_rhs(
     )
     projections = normal_values @ field_direction
     #flux_amplitude = (mu_0* np.pi * radius**2 * H_0 * projections)
-    flux = MU_0 * torch.pi * radius**2 * H_0 * projections
+    #flux = MU_0 * torch.pi * radius**2 * H_0 * projections
+    flux = torch.pi * radius**2 * H_0 * projections
 
     if model == "quasistatic":
         phase = torch.ones_like(flux, dtype=torch.complex128)

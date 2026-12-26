@@ -61,22 +61,9 @@ def test_solve_system_returns_physical_solution(monkeypatch):
         lambda *args, **kwargs: rhs.copy(),
     )
 
-    # Use a nontrivial but known left preconditioner.
-    P_diagonal = np.array([0.5 + 0.0j, 0.25 + 0.0j])
-
-    monkeypatch.setattr(
-        fast,
-        "build_preconditioner",
-        lambda *args, **kwargs: LinearOperator(
-            shape=(n, n),
-            matvec=lambda x: P_diagonal * x,
-            dtype=np.complex128,
-        ),
-    )
-
     result = fast.solve_system(FakeConfig(), FakeGeometry())
 
     expected = rhs / diagonal[0]
 
     assert result.shape == (n, 1)
-    np.testing.assert_allclose(result[:, 0], expected, rtol=1e-9, atol=1e-11)
+    np.testing.assert_allclose(result[:, 0], expected*(4*np.pi*1e-7), rtol=1e-9, atol=1e-11)

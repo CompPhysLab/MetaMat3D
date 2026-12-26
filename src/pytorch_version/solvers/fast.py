@@ -304,9 +304,7 @@ def solve_system(
             )
         diagonal_value = self_inductance(
             omega, config.R, config.L, config.C, device=target_device
-        )
-        if config.interaction_model == "approx_retarded":
-            diagonal_value = diagonal_value / MU_0
+        ) / MU_0
         rhs = build_rhs(
             centers,
             spacings,
@@ -318,8 +316,6 @@ def solve_system(
             k_direction=config.k_direction,
             omega=omega,
         )
-        if config.interaction_model == "approx_retarded":
-            rhs = rhs / MU_0
 
         inverse_diagonal = (
             build_jacobi_preconditioner(diagonal_value)

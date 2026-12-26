@@ -26,7 +26,7 @@ _MODELS = {
 def _transform_coordinates(dx: float,dy: float, dz: float,
                            orientation1: Orientation, orientation2: Orientation
                            ) -> tuple[bool, float, float, float]:
-    """Transforms displacement into coordinates expected by the model
+    """Transforms displacement into local coordinates expected by the model
 
     Parameters
     ----------
@@ -214,6 +214,7 @@ def mutual_inductance_matrix(centers: IntArray, spacings: FloatArray, orientatio
 def clear_cache() -> None:
     """Clear the operator's mutual-inductance cache"""
     _cached_mutual_inductance.cache_clear()
+    _canon_kernel_cache.clear()
 
 @dataclass(frozen=True, slots=True)
 class _FFTKernel:
@@ -224,10 +225,12 @@ class _FFTKernel:
     fft_shape: tuple[int, int, int]
     spectrum: np.ndarray
 
+_canon_kernel_cache: dict[tuple, tuple[ComplexArray, ComplexArray]] = {}
+
 def _grid_shape_and_start(orientation: Orientation,
                           counts: tuple[int, int, int], type: str
                           ) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
-    """Return FFT-grid shape and integer-coordinate start"""
+    """Returns FFT-grid shape and integer-coordinate start"""
 
     normal_axis = "xyz".index(orientation)
     shape = []
@@ -248,13 +251,97 @@ def _grid_shape_and_start(orientation: Orientation,
 
     return tuple(shape), tuple(start)
 
+def _orientation_frame(target: Orientation, source: Orientation) -> np.ndarray:
+    """Builds the signed-permutation matrix Q that maps pair displacements
+    to local coordinates
+
+    Parameters
+    ----------
+    target, source : Orientation
+        Orientations of the two rings, each one of 'x', 'y', 'z'
+
+    Returns
+    -------
+    frame : np.ndarray
+        3x3 matrix with exactly one nonzero entry (±1) per row and per column
+        Row b gives the local axis b; column a is the pair axis that feeds it
+        frame[b, a] = ±1 encodes the sign of the mapping
+
+    Notes
+    -----
+    This is the matrix form of ``_transform_coordinates``: for any displacement
+    r = (dx, dy, dz), the local displacement is r_local = Q @ r
+    """
+    frame = np.empty((3, 3))
+    for j in range(3):
+        axis = [0.0, 0.0, 0.0]; axis[j] = 1.0
+        _, x, y, z = _transform_coordinates(*axis, target, source)
+        frame[:, j] = (x, y, z)
+    return frame
+
+def _permuted_view(array: ComplexArray, perm: tuple[int, int, int],
+                   flips: tuple[bool, bool, bool]) -> ComplexArray:
+    """Returns a view of ``array`` with local axes reversed and transposed
+    to the pair's axis order"""
+    slices = tuple(slice(None, None, -1) if f else slice(None) for f in flips)
+    return array[slices].transpose(tuple(int(i) for i in np.argsort(perm)))
+
+def _kernel_real_array(target, source, target_shape, source_shape, target_start, source_start, *,
+                       spacings, radius, width, model, omega, Rt=None, cutoff=None):
+    """Fills the real-space mutual-inductance kernel for a pair of orientations
+
+    Parameters
+    ----------
+    target, source : Orientation
+        'x', 'y' or 'z'
+    target_shape, source_shape : tuple[int, int, int]
+        FFT-grid shapes for target and source
+    target_start, source_start : tuple[int, int, int]
+        Integer-coordinate starts for target and source grids
+    spacings : tuple[float, float, float]
+        Lattice diameters, shape (3), containing Dx, Dy, Dz
+    radius : float
+        Mean radius of the ring
+    width : float
+        Width of the strip
+    model : interaction_model
+        Interaction model ('quasistatic', 'full_retarded', or 'approx_retarded')
+    omega : float | None
+        Angular frequency; required by non-quasistatic models
+    Rt : float | None
+        Approximation distance parameter (required by approx_retarded model)
+    cutoff : float | None
+        Cutoff distance for the kernel; if None, no cutoff is applied
+
+    Returns
+    -------
+    kernel : ComplexArray
+        Real-space kernel, shape (target_shape + source_shape - 1)
+    kernel_shape : tuple[int, int, int]
+        Shape of the kernel
+    """
+    kernel_shape = tuple(nt + ns - 1 for nt, ns in zip(target_shape, source_shape))
+    delta_axes = [2 * (source_shape[a] - 1 - np.arange(kernel_shape[a]))
+                  + source_start[a] - target_start[a] for a in range(3)]
+    displacement = np.stack(np.meshgrid(*delta_axes, indexing="ij"), axis=-1)
+    kernel = np.empty(kernel_shape, dtype=np.complex128)
+    for index in np.ndindex(kernel_shape):
+        delta = displacement[index]
+        if cutoff is not None and np.linalg.norm(delta) > cutoff:
+            kernel[index] = 0.0 + 0.0j; continue
+        kernel[index] = mutual_inductance(displacement=delta, spacings=spacings,
+                                          r1=radius, r2=radius, width=width,
+                                          orientation1=target, orientation2=source,
+                                          model=model, omega=omega, Rt=Rt)
+    return kernel, kernel_shape
+
 def _build_fft_kernel(target: Orientation, source: Orientation,
                       target_shape: tuple[int, int, int], source_shape: tuple[int, int, int],
                       target_start: tuple[int, int, int], source_start: tuple[int, int, int], *,
                       spacings: FloatArray, radius: float, width: float,
                       model: interaction_model, omega: float | None, Rt: float | None = None,
                       cutoff: float | None = None) -> _FFTKernel:
-    """Builds FFT kernel for a pair of orientations
+    """Builds FFT kernel for a pair of orientations with caching
     
     Parameters
     ----------
@@ -284,41 +371,40 @@ def _build_fft_kernel(target: Orientation, source: Orientation,
     _FFTKernel
         FFT kernel for the pair of orientations
     """
-    kernel_shape = tuple(
-        nt + ns - 1
-        for nt, ns in zip(target_shape, source_shape)
-    )
+    spacings = tuple(float(v) for v in spacings)
+    frame = _orientation_frame(target, source)
+    ct, cs = ("z", "z") if target == source else ("z", "y")
+    perm, flips = [], []
+    cts, css, ctt, cst, csp = [], [], [], [], []
+    for b in range(3):
+        a = int(np.flatnonzero(frame[b])[0])
+        perm.append(a)
+        flips.append(frame[b, a] < 0)
+        cts.append(target_shape[a])
+        css.append(source_shape[a])
+        ctt.append(target_start[a])
+        cst.append(source_start[a])
+        csp.append(spacings[a])
+    cts, css, ctt, cst, csp = tuple(cts), tuple(css), tuple(ctt), tuple(cst), tuple(csp)
 
+    key = (ct, cs, cts, css, ctt, cst, csp, radius, width, model, omega, Rt, cutoff)
+    entry = _canon_kernel_cache.get(key)
+    if entry is None:
+        real, kshape = _kernel_real_array(ct, cs, cts, css, ctt, cst, spacings=csp,
+                                          radius=radius, width=width, model=model,
+                                          omega=omega, Rt=Rt, cutoff=cutoff)
+        entry = (real, fftn(real, s=tuple(next_fast_len(n) for n in kshape)))
+        _canon_kernel_cache[key] = entry
+    real, canon_spec = entry
+
+    kernel_shape = tuple(nt + ns - 1 for nt, ns in zip(target_shape, source_shape))
     fft_shape = tuple(next_fast_len(n) for n in kernel_shape)
-
-    #kernel index S - 1 + t - s
-    #physical displacement from source to target is:
-    #source_start - target_start + 2(S - 1 - kernel_index)
-    delta_axes = [
-        2 * (source_shape[axis] - 1 - np.arange(kernel_shape[axis]))
-        + source_start[axis]
-        - target_start[axis]
-        for axis in range(3)
-    ]
-
-    displacement_axes = np.meshgrid(*delta_axes, indexing="ij")
-    displacement = np.stack(displacement_axes, axis=-1)
-    kernel = np.empty(kernel_shape, dtype=np.complex128)
-
-    for index in np.ndindex(kernel_shape):
-        delta = displacement[index]
-        if cutoff is not None and np.linalg.norm(delta) > cutoff:
-            kernel[index] = 0.0 + 0.0j
-            continue
-        kernel[index] = mutual_inductance(displacement=delta, spacings=spacings,
-                                          r1=radius, r2=radius, width=width,
-                                          orientation1=target, orientation2=source,
-                                          model=model, omega=omega, Rt=Rt)
-    spectrum = fftn(kernel, s=fft_shape)
-
-    return _FFTKernel(target=target, source=source,
-                      target_shape=target_shape, source_shape=source_shape,
-                      fft_shape=fft_shape, spectrum=spectrum)
+    if any(flips):
+        spectrum = fftn(_permuted_view(real, tuple(perm), tuple(flips)), s=fft_shape)
+    else:
+        spectrum = canon_spec.transpose(tuple(int(i) for i in np.argsort(perm)))
+    return _FFTKernel(target=target, source=source, target_shape=target_shape,
+                      source_shape=source_shape, fft_shape=fft_shape, spectrum=spectrum)
 
 def build_fft_operator(centers: IntArray, orientations: StrArray, *,
                        counts: tuple[int, int, int], spacings: tuple[float, float, float],
@@ -373,6 +459,7 @@ def build_fft_operator(centers: IntArray, orientations: StrArray, *,
         indices = tuple(indices_array[:, dim] for dim in range(3))
         active_indices[axis] = (active, indices)
 
+    _canon_kernel_cache.clear()
     kernels = {}
     for target, source in product(unique_orientations, repeat=2):
         target_shape, target_origin = grid_metadata[target]
@@ -383,6 +470,7 @@ def build_fft_operator(centers: IntArray, orientations: StrArray, *,
             target_origin, source_origin,
             spacings=spacings, radius=radius, width=width,
             model=model, omega=omega, Rt=Rt, cutoff=cutoff)
+    _canon_kernel_cache.clear()
 
     def matvec(vector: np.ndarray) -> np.ndarray:
         '''Defines the matrix-vector product for the linear operator'''

@@ -4,6 +4,7 @@ import pytest
 import torch
 
 from src.pytorch_version.solvers import fast
+MU_0 = 4 * torch.pi * 1e-7
 
 
 class _DenseOperator:
@@ -82,6 +83,7 @@ def test_solver_warm_starts_each_frequency(monkeypatch, model):
         L=1.0,
         C=1.0,
         H_0=1.0,
+        Rt=1,
         H_direction=(0.0, 0.0, 1.0),
         k_direction=(1.0, 0.0, 0.0),
     )
@@ -130,7 +132,7 @@ def test_solver_warm_starts_each_frequency(monkeypatch, model):
         result,
         torch.tensor(
             [[0.5, 1.0], [0.5, 1.0]], dtype=torch.complex128
-        ),
+        ) * MU_0,
     )
 
 

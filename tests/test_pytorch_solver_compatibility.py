@@ -37,6 +37,7 @@ def _config(config_type, model, solver):
         Nx=2,
         Ny=2,
         Nz=1,
+        Rt=1,
         packing="rectangle",
         interaction_model=model,
         H_0=1.3,
