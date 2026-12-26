@@ -64,9 +64,7 @@ def solve_system(
             )
         diagonal = self_inductance(
             omega, config.R, config.L, config.C, device=target_device
-        )
-        if config.interaction_model == "approx_retarded":
-            diagonal = diagonal / MU_0
+        ) / MU_0
         rhs = build_rhs(
             centers,
             spacings,
@@ -78,8 +76,6 @@ def solve_system(
             k_direction=config.k_direction,
             omega=omega,
         )
-        if config.interaction_model == "approx_retarded":
-            rhs = rhs / MU_0
         system = torch.diag(
             torch.ones(
                 centers.shape[0],

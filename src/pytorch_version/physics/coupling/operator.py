@@ -202,7 +202,7 @@ def _mutual_for_pairs(
                 )
 
     value = value.to(torch.complex128)
-    value = value * MU_0
+    #value = value * MU_0
     return torch.where(zero_displacement, torch.zeros_like(value), value)
 
 
@@ -470,6 +470,7 @@ def mutual_inductance_matrix(
 
     return matrix
 
+_canon_kernel_cache: dict[tuple, tuple[Tensor, Tensor]] = {}
 
 @dataclass(frozen=True)
 class _GridSpec:
@@ -528,34 +529,32 @@ def _grid_spec(
 def _fft_size(length: int) -> int:
     return 1 << (length - 1).bit_length()
 
+def _orientation_frame(target: Orientation, source: Orientation) -> tuple[tuple[int, int, int], ...]:
+    _, transformed = _transform_displacement(torch.eye(3, dtype=torch.float64), target, source)
+    return tuple(tuple(row) for row in transformed.t().to(torch.int64).tolist())
 
-def _build_fft_kernel(
-    target: Orientation,
-    source: Orientation,
-    target_spec: _GridSpec,
-    source_spec: _GridSpec,
-    *,
-    spacings: tuple[float, float, float],
-    radius: float,
-    width: float,
-    model: InteractionModel,
-    omega: float | None, Rt: float | None,
+def _permuted_view(array: Tensor, perm: tuple[int, int, int],
+                   flips: tuple[bool, bool, bool]) -> Tensor:
+    flip_dims = [b for b, f in enumerate(flips) if f]
+    if flip_dims:
+        array = torch.flip(array, dims=flip_dims)
+    inverse = tuple(sorted(range(3), key=lambda a: perm[a]))
+    return array.permute(inverse)
+
+def _kernel_real_array(
+    target: Orientation, source: Orientation,
+    target_spec: _GridSpec, source_spec: _GridSpec, *,
+    spacings: tuple[float, float, float], radius: float, width: float,
+    model: InteractionModel, omega: float | None, Rt: float | None,
     device: torch.device,
-) -> _FFTKernel:
+) -> tuple[Tensor, tuple[int, int, int]]:
     target_shape = target_spec.shape
     source_shape = source_spec.shape
-    kernel_shape = tuple(
-        target_shape[axis] + source_shape[axis] - 1 for axis in range(3)
-    )
-    fft_shape = tuple(_fft_size(length) for length in kernel_shape)
-    #kernel index S - 1 + t - s
-    #physical displacement from source to target is:
-    #source_start - target_start + 2(S - 1 - kernel_index)
+    kernel_shape = tuple(target_shape[a] + source_shape[a] - 1 for a in range(3))
     delta_axes = [
-        2 * (source_shape[axis] - 1 - torch.arange(kernel_shape[axis], device=device))
-        + source_spec.start[axis]
-        - target_spec.start[axis]
-        for axis in range(3)
+        2 * (source_shape[a] - 1 - torch.arange(kernel_shape[a], device=device))
+        + source_spec.start[a] - target_spec.start[a]
+        for a in range(3)
     ]
     delta_grid = torch.stack(torch.meshgrid(*delta_axes, indexing="ij"), dim=-1)
     scale = torch.tensor(spacings, dtype=torch.float64, device=device) / 2.0
@@ -563,98 +562,107 @@ def _build_fft_kernel(
     if model == "approx_retarded":
         if omega is None:
             raise ValueError("omega is required for the approx_retarded model")
-        parallel, local_displacements = _transform_displacement(
-            displacements, target, source
-        )
+        parallel, local_displacements = _transform_displacement(displacements, target, source)
         distance_squared = torch.sum(local_displacements**2, dim=1)
-        near_mask = distance_squared < (Rt*15e-3) ** 2
+        near_mask = distance_squared < (Rt * 15e-3) ** 2
         parallel_mask = torch.full(
-            (local_displacements.shape[0],),
-            parallel,
-            dtype=torch.bool,
-            device=device,
+            (local_displacements.shape[0],), parallel, dtype=torch.bool, device=device
         )
         kernel_values = torch.empty(
-            local_displacements.shape[0],
-            dtype=torch.complex128,
-            device=device,
+            local_displacements.shape[0], dtype=torch.complex128, device=device
         )
-        for is_parallel, orientation2 in (
-            (True, "z"),
-            (False, "y"),
-        ):
+        for is_parallel, orientation2 in ((True, "z"), (False, "y")):
             indices = torch.nonzero(
-                (parallel_mask == is_parallel) & near_mask,
-                as_tuple=False,
+                (parallel_mask == is_parallel) & near_mask, as_tuple=False
             ).flatten()
             if not indices.numel():
                 continue
             kernel_values[indices] = torch.cat(
                 [
                     _mutual_for_pairs(
-                        local_displacements[batch],
-                        "z",
-                        orientation2,
-                        radius1=radius,
-                        radius2=radius,
-                        width=width,
-                        model=model,
-                        omega=omega, Rt=Rt
+                        local_displacements[batch], "z", orientation2,
+                        radius1=radius, radius2=radius, width=width,
+                        model=model, omega=omega, Rt=Rt,
                     )
                     for batch in indices.split(_PAIR_BATCH_SIZE)
                 ]
             )
-
         far_indices = torch.nonzero(~near_mask, as_tuple=False).flatten()
         if far_indices.numel():
-            numpy_displacements = local_displacements[
-                far_indices
-            ].detach().cpu().numpy()
+            numpy_displacements = local_displacements[far_indices].detach().cpu().numpy()
             numpy_parallel = parallel_mask[far_indices].detach().cpu().numpy()
             far_values = np.asarray(
                 [
                     0.0j
                     if np.all(displacement == 0)
                     else numpy_coupling_operator._cached_mutual_inductance(
-                        model,
-                        float(omega),
-                        *displacement,
-                        radius,
-                        radius,
-                        bool(is_parallel),
-                        width,
-                        1.0,
+                        model, float(omega), *displacement,
+                        radius, radius, bool(is_parallel), width, 1.0,
                     )
-                    for displacement, is_parallel in zip(
-                        numpy_displacements, numpy_parallel
-                    )
+                    for displacement, is_parallel in zip(numpy_displacements, numpy_parallel)
                 ],
                 dtype=np.complex128,
             )
             kernel_values[far_indices] = torch.as_tensor(
-                far_values,
-                dtype=torch.complex128,
-                device=device,
+                far_values, dtype=torch.complex128, device=device
             )
         kernel = kernel_values.reshape(kernel_shape)
     else:
         kernel_parts = [
             _mutual_for_pairs(
-                batch,
-                target,
-                source,
-                radius1=radius,
-                radius2=radius,
-                width=width,
-                model=model,
-                omega=omega, Rt=Rt
+                batch, target, source,
+                radius1=radius, radius2=radius, width=width,
+                model=model, omega=omega, Rt=Rt,
             )
             for batch in displacements.split(_PAIR_BATCH_SIZE)
         ]
         kernel = torch.cat(kernel_parts).reshape(kernel_shape)
-    spectrum = torch.fft.fftn(kernel, s=fft_shape)
-    return _FFTKernel(target_shape, source_shape, fft_shape, spectrum)
+    return kernel, kernel_shape
 
+def _build_fft_kernel(
+    target: Orientation, source: Orientation,
+    target_spec: _GridSpec, source_spec: _GridSpec, *,
+    spacings: tuple[float, float, float], radius: float, width: float,
+    model: InteractionModel, omega: float | None, Rt: float | None,
+    device: torch.device,
+) -> _FFTKernel:
+    spacings = tuple(float(v) for v in spacings)
+    frame = _orientation_frame(target, source)
+    ct, cs = ("z", "z") if target == source else ("z", "y")
+    perm, flips = [], []
+    cts, css, ctt, cst, csp = [], [], [], [], []
+    for b in range(3):                                   # canonical axis b <- pair axis a
+        a = next(a for a in range(3) if frame[b][a] != 0)
+        perm.append(a)
+        flips.append(frame[b][a] < 0)
+        cts.append(target_spec.shape[a]); css.append(source_spec.shape[a])
+        ctt.append(target_spec.start[a]); cst.append(source_spec.start[a])
+        csp.append(spacings[a])
+    cts, css, ctt, cst, csp = tuple(cts), tuple(css), tuple(ctt), tuple(cst), tuple(csp)
+
+    key = (ct, cs, cts, css, ctt, cst, csp, radius, width, model, omega, Rt, device)
+    entry = _canon_kernel_cache.get(key)
+    if entry is None:
+        real, kshape = _kernel_real_array(
+            ct, cs, _GridSpec(cts, ctt), _GridSpec(css, cst),
+            spacings=csp, radius=radius, width=width, model=model,
+            omega=omega, Rt=Rt, device=device,
+        )
+        entry = (real, torch.fft.fftn(real, s=tuple(_fft_size(n) for n in kshape)))
+        _canon_kernel_cache[key] = entry
+    real, canon_spec = entry
+    kernel_shape = tuple(target_spec.shape[a] + source_spec.shape[a] - 1 for a in range(3))
+    fft_shape = tuple(_fft_size(n) for n in kernel_shape)
+    inverse = tuple(sorted(range(3), key=lambda a: perm[a]))
+    if any(flips):
+        spectrum = torch.fft.fftn(_permuted_view(real, tuple(perm), tuple(flips)), s=fft_shape)
+    else:
+        spectrum = canon_spec.permute(inverse)
+    return _FFTKernel(target_spec.shape, source_spec.shape, fft_shape, spectrum)
+
+def clear_cache() -> None:
+    """Clear the torch operator's canonical-kernel cache."""
+    _canon_kernel_cache.clear()
 
 def build_fft_operator(
     centers: Tensor,
@@ -688,7 +696,7 @@ def build_fft_operator(
             active,
             tuple(indices[:, dimension] for dimension in range(3)),
         )
-
+    _canon_kernel_cache.clear()  
     kernels = {}
     for target, source in product(active_orientations, repeat=2):
         kernels[target, source] = _build_fft_kernel(
@@ -703,6 +711,7 @@ def build_fft_operator(
             omega=omega, Rt=Rt,
             device=device,
         )
+    _canon_kernel_cache.clear()  
 
     def matvec(vector: Tensor) -> Tensor:
         vector = vector.to(device=device, dtype=torch.complex128).reshape(-1)
